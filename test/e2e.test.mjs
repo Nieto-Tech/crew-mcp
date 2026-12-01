@@ -1817,7 +1817,7 @@ test("a rejected key on a local worker falls through only to other LOCAL workers
   }
 });
 
-test("codex off PATH but installed under an nvm Node version is used as it is, and named", async () => {
+test("codex off PATH but installed under an nvm Node version is used as it is, and named", { skip: process.platform === "win32" && "POSIX nvm layout (versions/node/vX/bin/codex); nvm-windows isn't covered" }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-nvm-use-"));
   // PATH has node (as after a Node upgrade) but no codex.
   const nodeOnly = path.join(dir, "node-only");
