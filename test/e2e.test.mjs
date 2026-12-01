@@ -400,7 +400,7 @@ test("codex installed but logged out is unavailable, says to run codex login, an
   assert.match(await call(c2, "crew_status", {}), /✅ \*\*chatgpt\*\* \(codex-cli\): codex-cli 0\.0\.0-fake/);
 });
 
-test("codex runs without the user's ~/.codex/config.toml (no MCP servers or plugins) and with crew's own reasoning effort", async () => {
+test("codex runs without the user's config.toml, ChatGPT apps or plugins, and with crew's own reasoning effort", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-codex-cfg-"));
   const cfg = (name, w) => {
     const f = path.join(dir, `${name}.json`);
@@ -420,27 +420,38 @@ test("codex runs without the user's ~/.codex/config.toml (no MCP servers or plug
   const plain = await execs("default", {});
   assert.match(plain.out, /## Verdict/, plain.out.slice(0, 300));
   assert.equal(plain.lines.length, 1);
-  assert.match(plain.lines[0], / --ignore-user-config /);
+  assert.match(plain.lines[0], / --ignore-user-config --disable apps --disable plugins /);
   assert.match(plain.lines[0], / -c model_reasoning_effort=medium /);
 
   const high = await execs("high", { reasoningEffort: "high" });
   assert.match(high.lines[0], / --ignore-user-config .*-c model_reasoning_effort=high /);
 
-  // Opting back in to the user's config: no flag, and no effort unless the worker sets one, so the user's own applies.
+  // Opting back in to the user's config: none of the isolating flags, and no effort unless the worker sets one.
   const own = await execs("own", { codexUserConfig: true });
   assert.match(own.out, /## Verdict/);
-  assert.doesNotMatch(own.lines[0], /--ignore-user-config|model_reasoning_effort/);
+  assert.doesNotMatch(own.lines[0], /--ignore-user-config|--disable|model_reasoning_effort/);
+  const ownLow = await execs("own-low", { codexUserConfig: true, reasoningEffort: "low" });
+  assert.match(ownLow.lines[0], / -c model_reasoning_effort=low /);
+  assert.doesNotMatch(ownLow.lines[0], /--ignore-user-config|--disable/);
+
+  // A string "false" would be truthy: it is refused, not taken as opting in.
+  const str = await execs("string-false", { codexUserConfig: "false" });
+  assert.equal(str.lines.length, 0, "codex exec was not run");
+  assert.match(str.out, /codexUserConfig must be true or false \(got "false"\)/);
 
   // An effort that isn't a bare word never reaches the command line.
   const bad = await execs("bad", { reasoningEffort: "high -c sandbox_mode=danger-full-access" });
   assert.equal(bad.lines.length, 0, "codex exec was not run");
   assert.match(bad.out, /reasoningEffort must be a single lowercase word/);
 
-  // A codex too old for the flag fails with the fix, and crew does not retry without it (that would load the MCP servers).
-  const old = await execs("old", {}, { FAKE_CODEX_OLD: "1" });
-  assert.equal(old.lines.length, 1, "no retry without --ignore-user-config");
-  assert.match(old.out, /too old to run without your ~\/\.codex\/config\.toml.*npm i -g @openai\/codex/s);
-  assert.match(old.out, /"codexUserConfig": true/);
+  // A codex without the flag, or without the "apps" feature, fails with the fix, and crew does not retry without it
+  // (that would hand the reviewer the user's MCP servers or ChatGPT apps).
+  for (const [mode, what] of [["1", "--ignore-user-config"], ["noapps", "apps"]]) {
+    const old = await execs(`old-${mode}`, {}, { FAKE_CODEX_OLD: mode });
+    assert.equal(old.lines.length, 1, `${mode}: no retry without the isolating flags`);
+    assert.ok(old.out.includes(`it refused ${what}): upgrade it with \`npm i -g @openai/codex\``), old.out);
+    assert.match(old.out, /"codexUserConfig": true/);
+  }
 });
 
 test("citation check does not blame a paragraph's first identifier on every citation", async () => {
