@@ -16,11 +16,32 @@ import { MALFORMED_NOTE, finalRetryNote, reconnectNote, reformatNote } from "./a
 import { loadCodeMap, mapNote, mapStatus } from "./codemap.js";
 import { CREW_INSTRUCTIONS } from "./instructions.js";
 import { formatStats, readUsage, recordReformat, recordUsage, todayLine, type Outcome, type Period } from "./usage.js";
+import { healthLine, readHealth, startupHealthNote } from "./health.js";
+import { runCheck } from "./check.js";
 
 export const VERSION = "0.5.0";
 
+// `nieto-crew check`: probe the ChatGPT and API workers with a real request, record the result, exit 1 on a failure.
+if (process.argv[2] === "check") {
+  try {
+    process.exit(await runCheck());
+  } catch (e: any) {
+    console.error(`nieto-crew check: ${e?.message || e}`);
+    process.exit(2);
+  }
+}
+
+/** A worker whose last check or call failed is named in the guidance, so Claude tells the user at the start. */
+function healthAtStartup(): string {
+  try {
+    return startupHealthNote(loadConfig().config);
+  } catch {
+    return ""; // A broken config is reported by the first tool call; it must not stop the server starting.
+  }
+}
+
 // Usage guidance travels with the server, so no CLAUDE.md snippet is needed.
-const server = new McpServer({ name: "nieto-crew", version: VERSION }, { instructions: CREW_INSTRUCTIONS });
+const server = new McpServer({ name: "nieto-crew", version: VERSION }, { instructions: CREW_INSTRUCTIONS + healthAtStartup() });
 
 /* ---------- helpers ---------- */
 
@@ -133,6 +154,7 @@ server.registerTool(
         "## Workers",
       ];
       const excluded: string[] = [];
+      const health = readHealth();
       for (const [name, w] of Object.entries(config.workers)) {
         if (!policy.cloud && !isLocalWorker(w)) {
           excluded.push(name);
@@ -144,7 +166,8 @@ server.registerTool(
         lines.push(
           `- ${a.ok ? "✅" : "❌"} **${name}** (${w.provider}): ${a.detail}` +
             (w.provider !== "codex-cli" ? ` · read budget ${Math.round(b.readBudget / 1000)}K chars, ${b.maxTurns} turns` : "") +
-            (w.provider !== "codex-cli" && isLocalWorker(w) ? queueLine(w, name) : "")
+            (w.provider !== "codex-cli" && isLocalWorker(w) ? queueLine(w, name) : "") +
+            (isLocalWorker(w) ? "" : healthLine(name, w, health))
         );
       }
       if (excluded.length) lines.push("", `Policy excluded: ${excluded.join(", ")}. Nothing is sent to them and they are never a fallback.`);

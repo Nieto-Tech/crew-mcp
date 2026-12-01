@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Nieto Crew worker check
+
+[Timer]
+# Before the working day; Persistent catches up at the next boot or login if the machine was off.
+OnCalendar=*-*-* 08:30
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
