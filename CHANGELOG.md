@@ -6,6 +6,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
 ### Added
 - `nieto-crew check`: one real request to each ChatGPT worker and each API worker with a key,
   recorded in `~/.local/state/crew/health.json`; exits 1 if any failed. Example systemd units
@@ -195,7 +197,8 @@ The 0.1.x series was developed privately. In summary:
   only restructure (no new file paths or evidence quotes); reformat turns logged to an owner-only
   file; up to two retries per task for malformed tool calls.
 
-[Unreleased]: https://github.com/Nieto-Tech/crew-mcp/compare/v0.5.0...main
+[Unreleased]: https://github.com/Nieto-Tech/crew-mcp/compare/v0.6.0...main
+[0.6.0]: https://github.com/Nieto-Tech/crew-mcp/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Nieto-Tech/crew-mcp/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/Nieto-Tech/crew-mcp/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Nieto-Tech/crew-mcp/compare/v0.3.0...v0.4.0

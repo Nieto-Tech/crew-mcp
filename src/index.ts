@@ -19,7 +19,7 @@ import { formatStats, readUsage, recordReformat, recordUsage, todayLine, type Ou
 import { healthLine, readHealth, startupHealthNote } from "./health.js";
 import { runCheck } from "./check.js";
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 
 // `nieto-crew check`: probe the ChatGPT and API workers with a real request, record the result, exit 1 on a failure.
 if (process.argv[2] === "check") {
