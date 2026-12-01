@@ -10,6 +10,16 @@ if (args[0] === "login" && args[1] === "status") {
   console.error("Logged in using ChatGPT");
   process.exit(0);
 }
+// FAKE_CODEX_OLD=1 is a codex from before --ignore-user-config: it refuses the flag the way clap does.
+// FAKE_CODEX_OLD=noapps knows the flag but not the "apps" feature, as codex says of any feature it doesn't know.
+if (process.env.FAKE_CODEX_OLD === "1" && args.includes("--ignore-user-config")) {
+  console.error("error: unexpected argument '--ignore-user-config' found\n\nUsage: codex exec [OPTIONS] [PROMPT]");
+  process.exit(2);
+}
+if (process.env.FAKE_CODEX_OLD === "noapps" && args.includes("apps")) {
+  console.error("Error: Unknown feature flag: apps");
+  process.exit(1);
+}
 const out = args[args.indexOf("-o") + 1];
 // Model names script the fake for panel tests: "slow-<ms>" answers after a delay, "fail" exits non-zero.
 // CODEX_TIMES, when set, gets "start|end <model> <epoch ms>" lines so a test can see calls overlap.

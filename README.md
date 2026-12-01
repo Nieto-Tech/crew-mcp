@@ -8,7 +8,8 @@ Claude stays the lead. The crew does the grunt work and keeps it honest.
 - **Falls back.** No GPU, or the model is down? The same tools use ChatGPT instead.
 - **Checks, not vibes.** Findings must quote real code; Node verifies the quote
   exists before a finding counts. File:line references are checked mechanically.
-- **Read-only.** Crew tools never write. Codex runs in its `read-only` sandbox.
+- **Read-only.** Crew tools never write. Codex runs in its `read-only` sandbox, without
+  your Codex config's MCP servers, plugins or ChatGPT apps.
 
 ## Why
 
@@ -81,6 +82,26 @@ npm i -g @openai/codex
 codex login                      # sign in with your ChatGPT account
 codex exec -s read-only "say hi" # sanity check
 ```
+
+Crew uses your Codex login but runs Codex without the tools that act outside its read-only
+sandbox:
+
+- `--ignore-user-config` skips your `~/.codex/config.toml` and the MCP servers and plugins it
+  adds (a payments plugin, a browser, your monitoring tools).
+- `--disable apps` drops the apps connected to your ChatGPT account (GitHub, Microsoft and
+  others). They come from your account, not from `config.toml`, so the first flag alone
+  leaves them in.
+- `--disable plugins` drops plugins from any other source.
+
+What is left is Codex's built-in toolset: reading and running commands inside the read-only
+sandbox, and web search. A system-wide managed config (`/etc/codex/config.toml`), if your
+machine has one, still applies; crew can't switch that off.
+
+Skipping `config.toml` also skips your model and reasoning effort: set `model` and
+`reasoningEffort` (default `"medium"`) on the `codex-cli` worker instead. To run with your
+Codex config, plugins and apps anyway, set `"codexUserConfig": true` on the worker. A Codex
+too old for any of these flags fails with "upgrade it": run `npm i -g @openai/codex`. Crew
+never retries without them.
 
 ## Configure (per person)
 

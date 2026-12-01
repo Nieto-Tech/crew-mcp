@@ -6,6 +6,16 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- Codex now runs with `--ignore-user-config --disable apps --disable plugins`, so a crew
+  call no longer gets the MCP servers and plugins in your `~/.codex/config.toml` or the apps
+  connected to your ChatGPT account (GitHub, Microsoft, …). Their tools act outside Codex's
+  read-only sandbox, and starting them slowed every call. Your Codex model and reasoning
+  effort no longer apply either: set `model` and the new `reasoningEffort` (default
+  `"medium"`) on the `codex-cli` worker. `"codexUserConfig": true` restores the old
+  behaviour. A Codex too old for these flags now fails with "upgrade it" and is never retried
+  without them.
+
 ### Fixed
 - `crew_status` and panels no longer report Codex as "not installed" when it is installed
   under another nvm Node version, which is what a Node upgrade leaves behind. They name those

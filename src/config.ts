@@ -40,7 +40,18 @@ export interface WorkerConfig {
   thinkingParam?: "chat_template_kwargs" | "none";
   /** codex-cli: path to the codex binary (default "codex" on PATH) */
   codexPath?: string;
+  /**
+   * codex-cli: run with the user's ~/.codex/config.toml, plugins and ChatGPT apps (default false). Off, Codex runs with
+   * `--ignore-user-config --disable apps --disable plugins`: none of the user's MCP servers, plugins, ChatGPT apps, model
+   * or other settings, only the login.
+   */
+  codexUserConfig?: boolean;
+  /** codex-cli: Codex's model_reasoning_effort, e.g. "low", "medium", "high" (default "medium"; unset with codexUserConfig keeps the user's own). */
+  reasoningEffort?: string;
 }
+
+/** Codex reasoning effort values are bare words ("low", "medium", "xhigh"); anything else is refused before it reaches a command line. */
+export const EFFORT_RE = /^[a-z]+$/;
 
 export interface CrewConfig {
   workers: Record<string, WorkerConfig>;
@@ -152,6 +163,13 @@ export function loadConfig(): { config: CrewConfig; sources: string[] } {
   for (const [name, w] of Object.entries(config.workers)) {
     if (w.thinkingParam !== undefined && w.thinkingParam !== "chat_template_kwargs" && w.thinkingParam !== "none") {
       throw new Error(`Worker "${name}": thinkingParam must be "chat_template_kwargs" or "none" (got ${JSON.stringify(w.thinkingParam)})`);
+    }
+    // A string "false" would be truthy and quietly load the user's Codex config: only a real boolean is accepted.
+    if (w.codexUserConfig !== undefined && typeof w.codexUserConfig !== "boolean") {
+      throw new Error(`Worker "${name}": codexUserConfig must be true or false (got ${JSON.stringify(w.codexUserConfig)})`);
+    }
+    if (w.reasoningEffort !== undefined && (typeof w.reasoningEffort !== "string" || !EFFORT_RE.test(w.reasoningEffort))) {
+      throw new Error(`Worker "${name}": reasoningEffort must be a single lowercase word such as "medium" (got ${JSON.stringify(w.reasoningEffort)})`);
     }
   }
   if (config.roles.panel !== undefined && !Array.isArray(config.roles.panel)) {
