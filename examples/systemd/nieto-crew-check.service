@@ -1,0 +1,13 @@
+# Runs `nieto-crew check` once: a real request to each ChatGPT / API worker, recorded for the next
+# Claude session, and a desktop notification if one needs you (expired login, rejected key, no credits).
+# Install: see "Keeping ChatGPT and API workers available" in the README.
+[Unit]
+Description=Nieto Crew: check the ChatGPT login and API keys with a real request
+
+[Service]
+Type=oneshot
+# The command you registered with Claude Code. If that is a launcher that loads your API keys
+# (e.g. ~/.local/bin/nieto-crew-local), put its full path here: the check needs the same keys.
+Environment=CREW_CMD=nieto-crew
+# systemd's PATH has no nvm Node: load nvm first when it is there. ($$ is a literal $ in a unit file.)
+ExecStart=/bin/bash -c 'nvm_sh="$${NVM_DIR:-$$HOME/.nvm}/nvm.sh"; if [ -s "$$nvm_sh" ]; then . "$$nvm_sh"; fi; out=$$("$$CREW_CMD" check 2>&1); rc=$$?; echo "$$out"; if [ "$$rc" -ne 0 ] && command -v notify-send >/dev/null; then notify-send -u critical -a "Nieto Crew" "Nieto Crew: a worker needs you" "$$out"; fi; exit "$$rc"'

@@ -6,7 +6,7 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -1669,4 +1669,136 @@ test("a timed-out call is logged with outcome timeout", async () => {
   assert.equal(rows[0].outcome, "timeout");
   assert.equal(rows[0].tool, "crew_recon");
   await c.close();
+});
+
+/* ---------- worker health: nieto-crew check, the startup note, login failures on real calls ---------- */
+
+// An OpenAI-compatible API with keys: "good" works, "broke" is out of credits (402), anything else is rejected (401).
+async function keyedApi() {
+  const server = http.createServer((req, res) => {
+    const key = (req.headers.authorization || "").replace(/^Bearer /, "");
+    const deny = (code, msg) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify({ error: msg })); };
+    if (key === "broke") return deny(402, "Your team has insufficient credits.");
+    if (key !== "good") return deny(401, "Incorrect API key provided.");
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ object: "list", data: [{ id: "fake-model" }] }));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { server, base: `http://127.0.0.1:${server.address().port}/v1` };
+}
+
+// Runs `nieto-crew check` without blocking this process, which serves the fake API.
+function runCheckCli(env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [serverJs, "check"], { env: { ...process.env, XDG_CONFIG_HOME: path.join(repo, ".no-user-config"), ...env } });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    child.on("close", (code) => resolve({ code, out }));
+  });
+}
+
+test("nieto-crew check probes ChatGPT and API keys for real, records it, and the next session is told on connect", async () => {
+  const api = await keyedApi();
+  try {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-health-"));
+    const state = path.join(dir, "state");
+    const cfg = path.join(dir, "cfg.json");
+    fs.writeFileSync(cfg, JSON.stringify({
+      workers: {
+        chatgpt: { provider: "codex-cli", codexPath: fakeCodex, label: "ChatGPT" },
+        grok: { provider: "openai", baseUrl: api.base, apiKeyEnv: "TEST_API_KEY", model: "fake-model", label: "Grok" },
+        local: { provider: "ollama", baseUrl: "http://127.0.0.1:9", model: "nothing" },
+      },
+      roles: { scout: ["local"], reviewer: ["chatgpt", "grok"] },
+    }));
+    const env = { CREW_CONFIG: cfg, XDG_STATE_HOME: state };
+    const healthFile = path.join(state, "crew", "health.json");
+
+    const good = await runCheckCli({ ...env, TEST_API_KEY: "good" });
+    assert.equal(good.code, 0, good.out);
+    assert.match(good.out, /^OK +ChatGPT \(chatgpt\): answered \(codex-cli 0\.0\.0-fake\)/m);
+    assert.match(good.out, /^OK +Grok \(grok\): key accepted by http:\/\/127\.0\.0\.1:\d+\/v1/m);
+    assert.doesNotMatch(good.out, /\(local\)/, "a local model server has no login and is not probed");
+    const h1 = JSON.parse(fs.readFileSync(healthFile, "utf8"));
+    assert.equal(h1.workers.chatgpt.ok, true);
+    assert.equal(h1.workers.chatgpt.source, "check");
+    let c = await connect({ ...env });
+    assert.doesNotMatch(c.getInstructions() || "", /worker health/i, "nothing to say when all is well");
+    assert.match(await call(c, "crew_status", {}), /✅ \*\*chatgpt\*\* \(codex-cli\): codex-cli 0\.0\.0-fake · last check OK \d+s ago/);
+
+    // The login expired and the key was revoked: exit 1, each with its fix, and the next session hears about it.
+    const bad = await runCheckCli({ ...env, TEST_API_KEY: "revoked", FAKE_CODEX_AUTH: "expired" });
+    assert.equal(bad.code, 1, bad.out);
+    assert.match(bad.out, /^FAIL ChatGPT \(chatgpt\): ChatGPT login expired or was revoked: run `codex login` in a terminal/m);
+    assert.match(bad.out, /Codex said: ERROR: Your access token could not be refreshed/, "the MCP log line is not mistaken for the cause");
+    assert.match(bad.out, /^FAIL Grok \(grok\): API key rejected by http:\/\/127\.0\.0\.1:\d+\/v1 \(HTTP 401\): check TEST_API_KEY/m);
+    const h2 = JSON.parse(fs.readFileSync(healthFile, "utf8"));
+    assert.equal(h2.workers.chatgpt.ok, false);
+    assert.equal(h2.workers.chatgpt.lastOkAt, h1.workers.chatgpt.at, "when it last worked is kept");
+    c = await connect({ ...env });
+    const instructions = c.getInstructions() || "";
+    assert.match(instructions, /Crew worker health at startup: tell the user about this once, early in the session, with the fix/);
+    assert.match(instructions, /- ChatGPT \("chatgpt"\) failed its last health check \d+s ago: ChatGPT login expired or was revoked: run `codex login`/);
+    assert.match(instructions, /- Grok \("grok"\) failed its last health check \d+s ago: API key rejected/);
+    assert.match(await call(c, "crew_status", {}), /\*\*chatgpt\*\* \(codex-cli\): codex-cli 0\.0\.0-fake · ⚠️ last check failed \d+s ago: ChatGPT login expired .* \(last worked \d+s ago\)/);
+
+    // Out of credits is its own message.
+    const broke = await runCheckCli({ ...env, TEST_API_KEY: "broke" });
+    assert.equal(broke.code, 1);
+    assert.match(broke.out, /^FAIL Grok \(grok\): http:\/\/127\.0\.0\.1:\d+\/v1 refused for billing \(HTTP 402\): out of credits/m);
+  } finally {
+    api.server.close();
+  }
+});
+
+test("a real call that hits an expired ChatGPT login falls through to the next reviewer, says why, and is recorded", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-health-call-"));
+  const state = path.join(dir, "state");
+  const cfg = (reviewer) => {
+    const f = path.join(dir, `${reviewer.join("-")}.json`);
+    fs.writeFileSync(f, JSON.stringify({
+      workers: {
+        chatgpt: { provider: "codex-cli", codexPath: fakeCodex, model: "expired" },
+        backup: { provider: "codex-cli", codexPath: fakeCodex, label: "Backup" },
+      },
+      roles: { scout: reviewer, reviewer },
+    }));
+    return f;
+  };
+  const c = await connect({ CREW_CONFIG: cfg(["chatgpt", "backup"]), XDG_STATE_HOME: state });
+  const out = await call(c, "crew_second_opinion", { subject: "Is chargeInvoice safe?" });
+  assert.match(out, /## Verdict/, out.slice(0, 400));
+  assert.match(out, /_via Backup/);
+  assert.match(out, /fell back past: chatgpt: ChatGPT login expired or was revoked: run `codex login`/);
+  const h = JSON.parse(fs.readFileSync(path.join(state, "crew", "health.json"), "utf8"));
+  assert.deepEqual([h.workers.chatgpt.ok, h.workers.chatgpt.source], [false, "call"]);
+  assert.equal(h.workers.backup.ok, true);
+
+  // With nothing to fall back to, the error is the login and its fix.
+  const c2 = await connect({ CREW_CONFIG: cfg(["chatgpt"]), XDG_STATE_HOME: state });
+  const only = await call(c2, "crew_second_opinion", { subject: "Is chargeInvoice safe?" });
+  assert.match(only, /Worker "chatgpt": ChatGPT login expired or was revoked: run `codex login`.*and there is no worker to fall back to/s);
+});
+
+test("codex off PATH but installed under an nvm Node version is used as it is, and named", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-nvm-use-"));
+  // PATH has node (as after a Node upgrade) but no codex.
+  const nodeOnly = path.join(dir, "node-only");
+  fs.mkdirSync(nodeOnly);
+  fs.symlinkSync(process.execPath, path.join(nodeOnly, "node"));
+  const nvm = path.join(dir, "nvm");
+  for (const v of ["v1.2.3", "v1.10.0"]) {
+    const bin = path.join(nvm, "versions", "node", v, "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    fs.copyFileSync(fakeCodex, path.join(bin, "codex"));
+  }
+  const cfg = path.join(dir, "cfg.json");
+  fs.writeFileSync(cfg, JSON.stringify({ workers: { chatgpt: { provider: "codex-cli" } }, roles: { scout: ["chatgpt"], reviewer: ["chatgpt"] } }));
+  const calls = path.join(dir, "calls.txt");
+  const c = await connect({ CREW_CONFIG: cfg, PATH: nodeOnly, NVM_DIR: nvm, CODEX_CALLS: calls, XDG_STATE_HOME: path.join(dir, "state") });
+  const newest = path.join(nvm, "versions", "node", "v1.10.0", "bin", "codex");
+  assert.ok((await call(c, "crew_status", {})).includes(`✅ **chatgpt** (codex-cli): codex-cli 0.0.0-fake · not on crew's PATH, using the one installed under Node v1.10.0 (${newest})`));
+  assert.match(await call(c, "crew_second_opinion", { subject: "Is chargeInvoice safe?" }), /## Verdict/);
+  assert.match(fs.readFileSync(calls, "utf8"), /^exec /m, "the review ran on that codex");
 });

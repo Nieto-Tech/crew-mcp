@@ -11,6 +11,7 @@ import { Budget, Workspace } from "./workspace.js";
 import { log } from "./log.js";
 import { closestModels, findModel } from "./models.js";
 import { recordUsage, type Outcome } from "./usage.js";
+import { ActionNeededError, recordHealth } from "./health.js";
 import path from "node:path";
 
 const execFileAsync = promisify(execFile);
@@ -20,6 +21,8 @@ export interface Availability {
   detail: string;
   /** ollama: the installed spelling of the configured model, when it differs only in tag case. */
   model?: string;
+  /** codex-cli: the codex binary to run, when it was found under an nvm Node version instead of on PATH. */
+  codexPath?: string;
 }
 
 const cache = new Map<string, { at: number; a: Availability }>();
@@ -57,6 +60,50 @@ function codexMissing(w: WorkerConfig): string {
     `Run \`npm i -g @openai/codex\` with Node ${process.version}, the one crew runs on. ` +
     `Codex's login (~/.codex) is kept, so there is no need to log in again. Or set codexPath to ${found[0].file}.`
   );
+}
+
+async function codexVersion(bin: string): Promise<string> {
+  const l = launchSpec(bin, ["--version"]);
+  const { stdout } = await withTimeout(execFileAsync(l.command, l.args, { windowsVerbatimArguments: l.windowsVerbatimArguments }), 5_000);
+  return stdout.trim();
+}
+
+/**
+ * codex on PATH (or at codexPath), installed and logged in. When it isn't on PATH but is installed under an nvm Node
+ * version (a Node upgrade leaves it there), that copy is used and named: Codex's login lives in ~/.codex, not with
+ * the Node version, so it works as it is. ENOENT is rethrown for checkWorker to explain.
+ */
+async function checkCodex(w: WorkerConfig): Promise<Availability> {
+  let bin = w.codexPath || "codex";
+  let version: string;
+  let via = "";
+  try {
+    version = await codexVersion(bin);
+  } catch (e: any) {
+    if (e?.code !== "ENOENT" || w.codexPath) throw e;
+    const found = codexUnderNodeVersions();
+    const pick = found.find((f) => f.version === process.version) ?? found[0];
+    if (!pick) throw e;
+    try {
+      version = await codexVersion(pick.file);
+    } catch {
+      throw e;
+    }
+    bin = pick.file;
+    via = ` · not on crew's PATH, using the one installed under Node ${pick.version} (${pick.file})`;
+  }
+  if (await codexLoggedOut(bin)) {
+    return { ok: false, detail: `${version} is installed but not logged in: run \`codex login\` in a terminal (crew uses Codex's own login)` };
+  }
+  return { ok: true, detail: `${version}${w.model ? ` (model ${w.model})` : ""}${via}`, ...(via ? { codexPath: bin } : {}) };
+}
+
+/** The worker as it will be called: the installed model spelling, and the codex binary found off PATH. */
+function asAvailable(w: WorkerConfig, a: Availability): WorkerConfig {
+  let picked = w;
+  if (a.model && a.model !== w.model) picked = { ...picked, model: a.model };
+  if (a.codexPath) picked = { ...picked, codexPath: a.codexPath };
+  return picked;
 }
 
 /** Cheap health check so a role can fall through to the next worker. */
@@ -100,11 +147,7 @@ export async function checkWorker(name: string, w: WorkerConfig): Promise<Availa
         }
       }
     } else {
-      const l = launchSpec(w.codexPath || "codex", ["--version"]);
-      const { stdout } = await withTimeout(execFileAsync(l.command, l.args, { windowsVerbatimArguments: l.windowsVerbatimArguments }), 5_000);
-      a = (await codexLoggedOut(w.codexPath || "codex"))
-        ? { ok: false, detail: `${stdout.trim()} is installed but not logged in: run \`codex login\` in a terminal (crew uses Codex's own login)` }
-        : { ok: true, detail: `${stdout.trim()}${w.model ? ` (model ${w.model})` : ""}` };
+      a = await checkCodex(w);
     }
   } catch (e: any) {
     if (e?.code === "ENOENT") a = { ok: false, detail: codexMissing(w) };
@@ -156,8 +199,8 @@ export async function resolveRole(config: CrewConfig, role: "scout" | "reviewer"
       continue;
     }
     const a = await checkWorker(name, w);
-    // Send the installed spelling to the server (Q4_K_M vs q4_K_M).
-    if (a.ok) return { name, w: a.model && a.model !== w.model ? { ...w, model: a.model } : w, skipped: tried, excluded };
+    // Send the installed spelling to the server (Q4_K_M vs q4_K_M), and run the codex that was found.
+    if (a.ok) return { name, w: asAvailable(w, a), skipped: tried, excluded };
     tried.push(`${name}: ${a.detail}`);
   }
   if (policy && !policy.cloud) {
@@ -244,7 +287,8 @@ export async function runTask(opts: TaskOpts): Promise<TaskResult> {
     try {
       return await runOn(opts, picked);
     } catch (e: any) {
-      if (!(e instanceof WorkerGoneError)) throw e;
+      // A worker that went away, or whose login, key or credits need the user, gives way to the next one in the role.
+      if (!(e instanceof WorkerGoneError || e instanceof ActionNeededError)) throw e;
       gone.set(picked.name, e.message);
       cache.delete(picked.name);
       log(`${opts.role}: ${picked.name}: ${e.message}; trying the next worker`);
@@ -291,8 +335,7 @@ export async function runPanel(opts: Omit<TaskOpts, "role">, names: string[]): P
       try {
         const a = await checkWorker(name, w);
         if (!a.ok) return { name, label, error: `unavailable: ${a.detail}` };
-        const picked = a.model && a.model !== w.model ? { ...w, model: a.model } : w;
-        return { name, label, result: await runOn({ ...opts, policy, role: "reviewer" }, { name, w: picked, skipped: [] }) };
+        return { name, label, result: await runOn({ ...opts, policy, role: "reviewer" }, { name, w: asAvailable(w, a), skipped: [] }) };
       } catch (e: any) {
         return { name, label, error: e?.message || String(e) };
       }
@@ -356,6 +399,12 @@ async function runOn(opts: TaskOpts,{ name, w, skipped }: { name: string; w: Wor
     return back;
   };
 
+  // A cloud worker that answered has a working login or key: say so in the health file, clearing an old failure.
+  const worked = (r: TaskResult): TaskResult => {
+    if (!local) recordHealth(name, true, `${opts.tool || opts.role} call succeeded`, "call");
+    return r;
+  };
+
   // Everything from here on is inside the try, so the worker is always released.
   try {
     opts.onProgress?.(`${w.label || name} (${w.model || w.provider}) working…`);
@@ -368,7 +417,7 @@ async function runOn(opts: TaskOpts,{ name, w, skipped }: { name: string; w: Wor
         timeoutMs: b.timeoutMs,
         signal: ac.signal,
       });
-      return { text, worker: name, label: w.label || name, model: w.model, ms: Date.now() - started, filesRead: [], provider: w.provider, local, charsRead: 0, skipped, queuedMs };
+      return worked({ text, worker: name, label: w.label || name, model: w.model, ms: Date.now() - started, filesRead: [], provider: w.provider, local, charsRead: 0, skipped, queuedMs });
     }
 
     const provider = w.provider === "ollama" ? new OllamaProvider(w) : new OpenAIProvider(w);
@@ -387,7 +436,7 @@ async function runOn(opts: TaskOpts,{ name, w, skipped }: { name: string; w: Wor
       onProgress: opts.onProgress,
       onLog: log,
     });
-    return {
+    return worked({
       text: r.text,
       worker: name,
       label: w.label || name,
@@ -410,8 +459,9 @@ async function runOn(opts: TaskOpts,{ name, w, skipped }: { name: string; w: Wor
       reconnects: stats.reconnects,
       reconnectMs: stats.reconnectMs,
       diag: diagLine(stats, queuedMs),
-    };
+    });
   } catch (e: any) {
+    if (e instanceof ActionNeededError) recordHealth(name, false, e.message, "call");
     recordUsage({
       ts: new Date().toISOString(),
       tool: opts.tool || opts.role,

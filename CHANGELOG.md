@@ -6,6 +6,17 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `nieto-crew check`: one real request to each ChatGPT worker and each API worker with a key,
+  recorded in `~/.local/state/crew/health.json`; exits 1 if any failed. Example systemd units
+  in `examples/systemd/` run it daily and send a desktop notification on failure.
+- Worker health on connect: a worker whose last check or call failed is named, with its fix,
+  in the guidance Claude gets when it connects. `crew_status` shows each cloud worker's last
+  result and when it last worked.
+- Clear errors for failures that need you: "ChatGPT login expired or was revoked: run `codex
+  login`", "ChatGPT usage limit reached", "API key rejected (HTTP 401): check `XAI_API_KEY`",
+  "refused for billing". The role falls through to its next worker instead of failing.
+
 ### Changed
 - Codex now runs with `--ignore-user-config --disable apps --disable plugins`, so a crew
   call no longer gets the MCP servers and plugins in your `~/.codex/config.toml` or the apps
@@ -17,6 +28,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without them.
 
 ### Fixed
+- Codex that is installed under an nvm Node version but not on crew's PATH (what a Node
+  upgrade leaves behind) is now used as it is, and `crew_status` names it. Before, ChatGPT was
+  unavailable until Codex was reinstalled.
 - `crew_status` and panels no longer report Codex as "not installed" when it is installed
   under another nvm Node version, which is what a Node upgrade leaves behind. They name those
   versions, the `npm i -g` to run under the Node crew uses, and say the Codex login is kept.

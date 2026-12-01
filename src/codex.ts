@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { EFFORT_RE, type WorkerConfig } from "./config.js";
+import { codexActionError } from "./health.js";
 import { launchSpec } from "./spawncmd.js";
 
 /** Reasoning effort crew asks Codex for when the worker doesn't set one. */
@@ -84,7 +85,7 @@ export async function runCodex(opts: {
           'Or set "codexUserConfig": true on the worker to run with your Codex config, MCP servers, plugins and apps included.'
       );
     }
-    if (code !== 0) throw new Error(`codex exited ${code}: ${(stderr || stdout).slice(-500)}`);
+    if (code !== 0) throw codexActionError(stderr) ?? new Error(`codex exited ${code}: ${(stderr || stdout).slice(-500)}`);
     return stdout.trim();
   } finally {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});

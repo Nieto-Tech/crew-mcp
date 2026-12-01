@@ -360,6 +360,44 @@ When `depth: "quick"` set the time (its 150 s is below the worker's own `timeout
   `3 turns, 7 tool calls, 212s in model generation, 0s queued, 28,912 tokens generated`,
   so you can tell thinking from queueing from context growth.
 
+## Keeping ChatGPT and API workers available
+
+A ChatGPT login can expire, and an API key can be revoked or run out of credits. Neither has a
+date you can read ahead of time: the ChatGPT refresh token is opaque, and keys don't expire on
+a timer. So crew checks with real requests and tells you the day something breaks, not
+mid-review:
+
+- **`nieto-crew check`** sends one tiny request to each ChatGPT worker (a one-line
+  `codex exec`, which also keeps the login refreshed) and lists the models with each API
+  worker's key (free). It prints one line per worker, records the result in
+  `~/.local/state/crew/health.json`, and exits 1 if any failed. Local model servers have no
+  login and are not checked.
+- **Real calls count too.** A ChatGPT or API call that works marks its worker OK. One that
+  fails on an expired login, a rejected key or billing marks it failed, says which fix to
+  apply, and the role falls through to the next worker. With `reviewer: ["chatgpt", "grok"]`,
+  Grok answers while ChatGPT's login is expired.
+- **The next session is told.** When Claude connects, a worker whose last check or call
+  failed is named in crew's guidance with its fix, so Claude tells you at the start.
+  `crew_status` shows each cloud worker's last result: `last check OK 6h ago`, or
+  `⚠️ last call failed 2d ago: … (last worked 9d ago)`.
+
+To check daily, with a desktop notification on failure (Linux, systemd):
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp examples/systemd/nieto-crew-check.{service,timer} ~/.config/systemd/user/
+# If Claude Code starts crew through a launcher that loads your API keys, set CREW_CMD in the
+# .service file to that launcher's full path: the check needs the same keys.
+systemctl --user daemon-reload
+systemctl --user enable --now nieto-crew-check.timer
+systemctl --user start nieto-crew-check.service   # run it once now
+journalctl --user -u nieto-crew-check -n 20       # what it said
+```
+
+It runs at 08:30, or at the next login if the machine was off then. On macOS or Windows,
+schedule `nieto-crew check` with launchd or Task Scheduler instead. Its exit code says whether
+anything failed.
+
 ## Usage stats
 
 Every model call appends one metadata line to `~/.local/state/crew/usage.jsonl`
@@ -433,11 +471,17 @@ claude mcp add --scope user nieto-crew -- nieto-crew
 - **`❌ local (ollama): model "…" not pulled`** in `crew_status`: run `ollama pull <model>`, or
   fix `model` in your config. The line lists the closest installed names.
 - **`codex CLI not installed`:** `npm i -g @openai/codex`, then `codex login`.
-- **`codex CLI not on PATH: it is installed only under other Node versions`:** you moved to a
-  new Node with nvm, and nvm keeps global npm packages per Node version. Run
-  `npm i -g @openai/codex` with the Node version the line names. Codex's login in `~/.codex` is
-  kept, so you don't need to log in again. To have nvm carry Codex over on future installs, add
-  `@openai/codex` to `$NVM_DIR/default-packages`.
+- **`not on crew's PATH, using the one installed under Node …`** (✅ in `crew_status`): you
+  moved to a new Node with nvm, which keeps global npm packages per Node version, so `codex`
+  is only installed under the old one. Crew uses that copy, and your login in `~/.codex` still
+  works. To keep Codex current, run `npm i -g @openai/codex` with the new Node, or add
+  `@openai/codex` to `$NVM_DIR/default-packages` so nvm carries it over next time.
+- **`codex CLI not on PATH: it is installed only under other Node versions`** (❌): the copy
+  under the old Node version didn't run either. Run `npm i -g @openai/codex` with the Node
+  version the line names; you don't need to log in again.
+- **`ChatGPT login expired or was revoked`:** run `codex login` in a terminal.
+- **`API key rejected by …`** or **`refused for billing`:** replace the key named in the
+  message, or add credits with that provider.
 - **`codex … is installed but not logged in`:** run `codex login` in a terminal. crew uses
   Codex's own login and has no key of its own for ChatGPT.
 - **Recon comes back unstructured:** the model didn't return JSON, even after the reformat

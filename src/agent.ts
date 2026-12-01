@@ -1,6 +1,7 @@
 import { Budget, Workspace } from "./workspace.js";
 import { extractJson, hasContent, introducedBy } from "./checks.js";
 import type { WorkerConfig } from "./config.js";
+import { apiError } from "./health.js";
 
 export interface ToolCall {
   id: string;
@@ -266,7 +267,7 @@ export class OpenAIProvider implements ChatProvider {
         signal,
         redirect: "error",
       });
-      if (!res.ok) throw new Error(`OpenAI-compatible API ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      if (!res.ok) throw apiError(res.status, await res.text(), base, this.w.apiKeyEnv);
       data = await res.json();
     } catch (e) {
       throw asConnectionLost(e, base, signal);
