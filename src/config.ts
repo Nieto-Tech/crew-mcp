@@ -40,6 +40,13 @@ export interface WorkerConfig {
   thinkingParam?: "chat_template_kwargs" | "none";
   /** codex-cli: path to the codex binary (default "codex" on PATH) */
   codexPath?: string;
+  /**
+   * codex-cli: run with the user's ~/.codex/config.toml (default false). Off, Codex runs with `--ignore-user-config`:
+   * none of the user's MCP servers, plugins, model or other settings, only the login.
+   */
+  codexUserConfig?: boolean;
+  /** codex-cli: Codex's model_reasoning_effort, e.g. "low", "medium", "high" (default "medium"; unset with codexUserConfig keeps the user's own). */
+  reasoningEffort?: string;
 }
 
 export interface CrewConfig {

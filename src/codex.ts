@@ -6,6 +6,31 @@ import path from "node:path";
 import type { WorkerConfig } from "./config.js";
 import { launchSpec } from "./spawncmd.js";
 
+/** Reasoning effort crew asks Codex for when the worker doesn't set one. */
+export const DEFAULT_CODEX_EFFORT = "medium";
+
+/** Reasoning effort values are bare words ("low", "medium", "xhigh"); anything else is refused before it reaches a command line. */
+const EFFORT_RE = /^[a-z]+$/;
+
+/**
+ * The `codex exec` arguments before the prompt. Codex runs without the user's ~/.codex/config.toml unless the worker
+ * opts back in (`codexUserConfig`): that file adds the user's MCP servers and plugins, whose tools act outside Codex's
+ * read-only sandbox, and crew's reviewer must only read. Ignoring it also drops the user's model and reasoning effort,
+ * so crew sets the effort itself; the login in CODEX_HOME is still used.
+ */
+export function codexArgs(w: WorkerConfig, cwd: string, outFile: string): string[] {
+  const args = ["exec", "-s", "read-only", "-C", cwd, "--skip-git-repo-check", "--ephemeral", "--color", "never", "-o", outFile];
+  if (!w.codexUserConfig) args.push("--ignore-user-config");
+  const effort = w.reasoningEffort ?? (w.codexUserConfig ? undefined : DEFAULT_CODEX_EFFORT);
+  if (effort !== undefined) {
+    if (!EFFORT_RE.test(effort)) throw new Error(`reasoningEffort must be a single lowercase word such as "medium", not ${JSON.stringify(effort)}`);
+    args.push("-c", `model_reasoning_effort=${effort}`);
+  }
+  if (w.model) args.push("-m", w.model);
+  args.push("-"); // prompt on stdin
+  return args;
+}
+
 /**
  * Runs `codex exec` non-interactively in a READ-ONLY sandbox rooted at the
  * workspace. Uses whatever auth Codex has (e.g. `codex login` with a ChatGPT
@@ -20,19 +45,9 @@ export async function runCodex(opts: {
 }): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "crew-codex-"));
   const outFile = path.join(dir, "last-message.txt");
-  const args = [
-    "exec",
-    "-s", "read-only",
-    "-C", opts.cwd,
-    "--skip-git-repo-check",
-    "--ephemeral",
-    "--color", "never",
-    "-o", outFile,
-  ];
-  if (opts.w.model) args.push("-m", opts.w.model);
-  args.push("-"); // prompt on stdin
 
   try {
+    const args = codexArgs(opts.w, opts.cwd, outFile);
     const { code, stdout, stderr } = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
       (resolve, reject) => {
         // launchSpec: on Windows `codex` is an npm .cmd shim, which spawn can't run without cmd.exe.
@@ -58,6 +73,13 @@ export async function runCodex(opts: {
 
     const last = await fs.readFile(outFile, "utf8").catch(() => "");
     if (last.trim()) return last.trim();
+    // A codex older than --ignore-user-config refuses it. Never retry without it: that would load the user's MCP servers.
+    if (code !== 0 && /unexpected argument '--ignore-user-config'/.test(stderr)) {
+      throw new Error(
+        "this codex is too old to run without your ~/.codex/config.toml (no --ignore-user-config): upgrade it with `npm i -g @openai/codex`. " +
+          'Or set "codexUserConfig": true on the worker to run with your Codex config, MCP servers and plugins included.'
+      );
+    }
     if (code !== 0) throw new Error(`codex exited ${code}: ${(stderr || stdout).slice(-500)}`);
     return stdout.trim();
   } finally {

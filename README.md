@@ -8,7 +8,8 @@ Claude stays the lead. The crew does the grunt work and keeps it honest.
 - **Falls back.** No GPU, or the model is down? The same tools use ChatGPT instead.
 - **Checks, not vibes.** Findings must quote real code; Node verifies the quote
   exists before a finding counts. File:line references are checked mechanically.
-- **Read-only.** Crew tools never write. Codex runs in its `read-only` sandbox.
+- **Read-only.** Crew tools never write. Codex runs in its `read-only` sandbox, without
+  the MCP servers and plugins from your own Codex config.
 
 ## Why
 
@@ -81,6 +82,14 @@ npm i -g @openai/codex
 codex login                      # sign in with your ChatGPT account
 codex exec -s read-only "say hi" # sanity check
 ```
+
+Crew runs Codex with `--ignore-user-config`: it uses your Codex login but not your
+`~/.codex/config.toml`. That file can add MCP servers and plugins (Stripe, a browser, your
+monitoring tools), and their tools act outside Codex's read-only sandbox, so a crew reviewer
+never gets them. It also skips your model and reasoning effort there: set `model` and
+`reasoningEffort` (default `"medium"`) on the `codex-cli` worker instead. To run with your
+Codex config anyway, set `"codexUserConfig": true` on the worker. Codex older than the flag
+fails with "too old": upgrade it with `npm i -g @openai/codex`.
 
 ## Configure (per person)
 
