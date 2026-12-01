@@ -1,17 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { CrewConfig } from "./config.js";
+import type { CrewConfig, WorkerConfig } from "./config.js";
 import { log } from "./log.js";
 
 /**
  * Worker health: whether each cloud worker's login or API key last worked, kept in a small state file so the next
  * Claude session can say so when it connects, before a review fails on it. Written by `nieto-crew check` (a real
  * request to each worker, run daily by a timer) and by real calls: a success marks the worker OK, and a failure that
- * needs the user to act (an expired login, a rejected key, no credits) marks it failed.
+ * needs the user to act (an expired login, a rejected key, no credits) marks it failed. Passing trouble (a timeout, a
+ * dropped connection) is never recorded: it would warn every new session about something already gone.
  */
 
-/** A failure only the user can fix: a login, a key, a bill. Recorded in the health file; never retried. */
+/** A failure only the user can fix: a login, a key, a bill. Recorded in the health file; the role falls through. */
 export class ActionNeededError extends Error {}
 
 export interface WorkerHealth {
@@ -24,10 +25,20 @@ export interface WorkerHealth {
   lastOkAt?: string;
   /** "check": `nieto-crew check`; "call": a real crew call. */
   source: "check" | "call";
+  /** Which worker this was about (provider, endpoint, key variable); a record for another one is ignored. */
+  worker: string;
 }
 
 export interface HealthFile {
   workers: Record<string, WorkerHealth>;
+}
+
+/**
+ * What a health record is about. Change the provider, the endpoint or the key variable under the same name and an old
+ * failure no longer applies. The codex binary is left out: crew may find it off PATH, and the login is the same.
+ */
+export function workerIdentity(w: WorkerConfig): string {
+  return [w.provider, (w.baseUrl || "").replace(/\/$/, ""), w.apiKeyEnv || ""].join("|");
 }
 
 export function healthPath(): string {
@@ -44,17 +55,26 @@ export function readHealth(file = healthPath()): HealthFile {
   return { workers: {} };
 }
 
+/** The record for this worker as configured now, or undefined when there is none or it was about another worker. */
+function current(h: HealthFile, name: string, w: WorkerConfig): WorkerHealth | undefined {
+  const r = Object.hasOwn(h.workers, name) ? h.workers[name] : undefined;
+  return r && r.worker === workerIdentity(w) ? r : undefined;
+}
+
 /**
  * Record one worker's result. Never throws: health must not break a review. Written whole through a temp file and a
  * rename, so a reader never sees half a file; two processes writing at once can lose one update, which the next check
  * or call puts right.
  */
-export function recordHealth(name: string, ok: boolean, detail: string, source: WorkerHealth["source"], file = healthPath()): void {
+export function recordHealth(name: string, w: WorkerConfig, ok: boolean, detail: string, source: WorkerHealth["source"], file = healthPath()): void {
   try {
     const h = readHealth(file);
     const at = new Date().toISOString();
-    const prev = h.workers[name];
-    h.workers[name] = { ok, detail, at, source, ...(ok ? { lastOkAt: at } : prev?.lastOkAt ? { lastOkAt: prev.lastOkAt } : {}) };
+    const prev = current(h, name, w);
+    h.workers[name] = {
+      ok, detail, at, source, worker: workerIdentity(w),
+      ...(ok ? { lastOkAt: at } : prev?.lastOkAt ? { lastOkAt: prev.lastOkAt } : {}),
+    };
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(h, null, 2) + "\n");
@@ -73,12 +93,11 @@ export function ago(iso: string, now = Date.now()): string {
 }
 
 /** One line for crew_status: when the worker last worked, or how it last failed. Empty when nothing is known. */
-export function healthLine(name: string, h = readHealth(), now = Date.now()): string {
-  const r = h.workers[name];
+export function healthLine(name: string, w: WorkerConfig, h = readHealth(), now = Date.now()): string {
+  const r = current(h, name, w);
   if (!r) return "";
-  const how = r.source === "check" ? "check" : "call";
-  if (r.ok) return ` · last ${how} OK ${ago(r.at, now)}`;
-  return ` · ⚠️ last ${how} failed ${ago(r.at, now)}: ${r.detail}${r.lastOkAt ? ` (last worked ${ago(r.lastOkAt, now)})` : ""}`;
+  if (r.ok) return ` · last ${r.source} OK ${ago(r.at, now)}`;
+  return ` · ⚠️ last ${r.source} failed ${ago(r.at, now)}: ${r.detail}${r.lastOkAt ? ` (last worked ${ago(r.lastOkAt, now)})` : ""}`;
 }
 
 /**
@@ -86,12 +105,11 @@ export function healthLine(name: string, h = readHealth(), now = Date.now()): st
  * hears about it at the start of a session rather than mid-review. Empty when every worker is fine or unknown.
  */
 export function startupHealthNote(config: CrewConfig, h = readHealth(), now = Date.now()): string {
-  const bad = Object.keys(config.workers)
-    .filter((name) => h.workers[name] && !h.workers[name].ok)
-    .map((name) => {
-      const r = h.workers[name];
-      return `- ${config.workers[name].label || name} ("${name}") failed its last ${r.source === "check" ? "health check" : "call"} ${ago(r.at, now)}: ${r.detail}`;
-    });
+  const bad = Object.entries(config.workers).flatMap(([name, w]) => {
+    const r = current(h, name, w);
+    if (!r || r.ok) return [];
+    return [`- ${w.label || name} ("${name}") failed its last ${r.source === "check" ? "health check" : "call"} ${ago(r.at, now)}: ${r.detail}`];
+  });
   if (!bad.length) return "";
   return (
     "\n\nCrew worker health at startup: tell the user about this once, early in the session, with the fix, " +
@@ -100,31 +118,44 @@ export function startupHealthNote(config: CrewConfig, h = readHealth(), now = Da
   );
 }
 
+// Billing needs the provider's own words for it; "billing" or "credit" alone also appear in unrelated errors.
+const BILLING_RE = /insufficient[ _-]?(credits?|funds|balance|quota)|out of credits|credit balance|no credits|exceeded your (current )?quota|spending limit/i;
+// A 403 is about the key only when it says so; otherwise it is model access, org policy or region, not a key to replace.
+const KEY_RE = /api[ _-]?key|unauthori[sz]ed|authenticat|invalid[ _-]?(token|credentials)/i;
+
 /** The error for a failed OpenAI-compatible API request: a rejected key or a billing refusal needs the user to act. */
 export function apiError(status: number, body: string, base: string, keyEnv?: string): Error {
   const said = body.replace(/\s+/g, " ").trim().slice(0, 200);
-  if (status === 401 || status === 403) {
-    return new ActionNeededError(`API key rejected by ${base} (HTTP ${status})${keyEnv ? `: check ${keyEnv}` : ""}. Server said: ${said}`);
-  }
-  if (status === 402 || /credit|billing|insufficient.?(funds|balance|quota)|spending limit/i.test(body)) {
+  if (status === 402 || ((status === 403 || status === 429) && BILLING_RE.test(body))) {
     return new ActionNeededError(`${base} refused for billing (HTTP ${status}): out of credits or over a spending limit. Server said: ${said}`);
+  }
+  if (status === 401 || (status === 403 && KEY_RE.test(body))) {
+    return new ActionNeededError(`API key rejected by ${base} (HTTP ${status})${keyEnv ? `: check ${keyEnv}` : ""}. Server said: ${said}`);
   }
   return new Error(`OpenAI-compatible API ${status}: ${body.slice(0, 300)}`);
 }
 
-// Codex's own stderr also carries log lines from MCP servers (when codexUserConfig loads them); those are not about the login.
-const NOT_CODEX = /rmcp|mcp_servers|mcp server/i;
-const LOGIN_RE = /refresh token|sign in again|log in again|not logged in|401 Unauthorized|invalid_grant|token (?:has )?expired/i;
+/**
+ * Codex's stderr carries the whole transcript, prompt included, so a review of code about refresh tokens mentions
+ * them too. Only Codex's own error lines near the end count: "ERROR: …" or "<timestamp> ERROR <module>: …", and not
+ * those of an MCP server it loaded.
+ */
+const ERROR_LINE = /^\s*(?:\d{4}-\d\d-\d\dT\S+\s+)?(?:ERROR|Error)\b/;
+const NOT_CODEX = /rmcp|mcp_servers|mcp server|mcp client/i;
+const TAIL_LINES = 15;
+const LOGIN_RE = /refresh token|sign in again|log in again|not logged in|invalid_grant|token (?:has )?expired/i;
 const LIMIT_RE = /usage limit|hit your limit/i;
 
 /** When codex failed on its login or the plan's usage limit, the error that says so, else undefined. */
 export function codexActionError(stderr: string): ActionNeededError | undefined {
-  const lines = stderr.split("\n").filter((l) => !NOT_CODEX.test(l));
-  const text = lines.join("\n");
-  const said = (lines.filter((l) => LOGIN_RE.test(l) || LIMIT_RE.test(l)).pop() || "").trim().slice(0, 200);
-  if (LOGIN_RE.test(text)) {
-    return new ActionNeededError(`ChatGPT login expired or was revoked: run \`codex login\` in a terminal (crew uses Codex's own login). Codex said: ${said}`);
+  const errors = stderr.trimEnd().split("\n").slice(-TAIL_LINES).filter((l) => ERROR_LINE.test(l) && !NOT_CODEX.test(l));
+  const login = errors.filter((l) => LOGIN_RE.test(l)).pop();
+  if (login) {
+    return new ActionNeededError(
+      `ChatGPT login expired or was revoked: run \`codex login\` in a terminal (crew uses Codex's own login). Codex said: ${login.trim().slice(0, 200)}`
+    );
   }
-  if (LIMIT_RE.test(text)) return new ActionNeededError(`ChatGPT usage limit reached for this account. Codex said: ${said}`);
+  const limit = errors.filter((l) => LIMIT_RE.test(l)).pop();
+  if (limit) return new ActionNeededError(`ChatGPT usage limit reached for this account. Codex said: ${limit.trim().slice(0, 200)}`);
   return undefined;
 }

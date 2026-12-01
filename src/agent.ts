@@ -1,7 +1,7 @@
 import { Budget, Workspace } from "./workspace.js";
 import { extractJson, hasContent, introducedBy } from "./checks.js";
 import type { WorkerConfig } from "./config.js";
-import { apiError } from "./health.js";
+import { ActionNeededError, apiError } from "./health.js";
 
 export interface ToolCall {
   id: string;
@@ -598,6 +598,9 @@ export async function runAgent(opts: {
           );
           if (stats.reformat === "ok") reply = re;
         } catch (e: any) {
+          // A key or login that stopped working is the worker's problem, not the answer's: it must reach the caller,
+          // which records it and moves on, rather than the call counting as a success.
+          if (e instanceof ActionNeededError) throw e;
           stats.reformat = "failed";
           reformatDetail = { raw, reply: "" };
           opts.onLog?.(`${reformatNote(stats.reformat)}: ${e?.message || e}`);

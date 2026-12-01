@@ -1673,12 +1673,14 @@ test("a timed-out call is logged with outcome timeout", async () => {
 
 /* ---------- worker health: nieto-crew check, the startup note, login failures on real calls ---------- */
 
-// An OpenAI-compatible API with keys: "good" works, "broke" is out of credits (402), anything else is rejected (401).
+// An OpenAI-compatible API with keys: "good" works, "broke" is out of credits (402), "flaky" meets an outage (503),
+// anything else is rejected (401).
 async function keyedApi() {
   const server = http.createServer((req, res) => {
     const key = (req.headers.authorization || "").replace(/^Bearer /, "");
     const deny = (code, msg) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify({ error: msg })); };
     if (key === "broke") return deny(402, "Your team has insufficient credits.");
+    if (key === "flaky") return deny(503, "Service temporarily unavailable.");
     if (key !== "good") return deny(401, "Incorrect API key provided.");
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ object: "list", data: [{ id: "fake-model" }] }));
@@ -1747,6 +1749,13 @@ test("nieto-crew check probes ChatGPT and API keys for real, records it, and the
     const broke = await runCheckCli({ ...env, TEST_API_KEY: "broke" });
     assert.equal(broke.code, 1);
     assert.match(broke.out, /^FAIL Grok \(grok\): http:\/\/127\.0\.0\.1:\d+\/v1 refused for billing \(HTTP 402\): out of credits/m);
+
+    // The provider's own outage passes by itself: printed as WARN, not recorded, and no failure exit to notify on.
+    const before = JSON.parse(fs.readFileSync(healthFile, "utf8")).workers.grok;
+    const flaky = await runCheckCli({ ...env, TEST_API_KEY: "flaky" });
+    assert.equal(flaky.code, 0, flaky.out);
+    assert.match(flaky.out, /^WARN Grok \(grok\): OpenAI-compatible API 503: .* \(likely passing; not recorded\)/m);
+    assert.deepEqual(JSON.parse(fs.readFileSync(healthFile, "utf8")).workers.grok, before);
   } finally {
     api.server.close();
   }
@@ -1779,6 +1788,33 @@ test("a real call that hits an expired ChatGPT login falls through to the next r
   const c2 = await connect({ CREW_CONFIG: cfg(["chatgpt"]), XDG_STATE_HOME: state });
   const only = await call(c2, "crew_second_opinion", { subject: "Is chargeInvoice safe?" });
   assert.match(only, /Worker "chatgpt": ChatGPT login expired or was revoked: run `codex login`.*and there is no worker to fall back to/s);
+});
+
+test("a rejected key on a local worker falls through only to other LOCAL workers under cloud:false", async () => {
+  const api = await keyedApi();
+  try {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-health-policy-"));
+    const ws = path.join(dir, "repo");
+    fs.mkdirSync(ws);
+    execFileSync("git", ["init", "-q"], { cwd: ws });
+    fs.writeFileSync(path.join(ws, ".crew.json"), JSON.stringify({ cloud: false }));
+    const cfg = path.join(dir, "cfg.json");
+    fs.writeFileSync(cfg, JSON.stringify({
+      workers: {
+        localapi: { provider: "openai", baseUrl: api.base, apiKeyEnv: "TEST_API_KEY", model: "fake-model" },
+        chatgpt: { provider: "codex-cli", codexPath: fakeCodex },
+      },
+      roles: { scout: ["localapi", "chatgpt"], reviewer: ["localapi", "chatgpt"] },
+    }));
+    const calls = path.join(dir, "calls.txt");
+    const c = await connect({ CREW_CONFIG: cfg, TEST_API_KEY: "revoked", CODEX_CALLS: calls, XDG_STATE_HOME: path.join(dir, "state") });
+    const out = await call(c, "crew_second_opinion", { subject: "Is chargeInvoice safe?", workspace: ws });
+    assert.match(out, /Worker "localapi": API key rejected by http:\/\/127\.0\.0\.1:\d+\/v1 \(HTTP 401\): check TEST_API_KEY/);
+    assert.match(out, /No LOCAL worker available for role "reviewer"/);
+    assert.ok(!fs.existsSync(calls) || !/^exec /m.test(fs.readFileSync(calls, "utf8")), "ChatGPT was never asked");
+  } finally {
+    api.server.close();
+  }
 });
 
 test("codex off PATH but installed under an nvm Node version is used as it is, and named", async () => {

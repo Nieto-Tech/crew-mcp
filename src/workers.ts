@@ -401,7 +401,7 @@ async function runOn(opts: TaskOpts,{ name, w, skipped }: { name: string; w: Wor
 
   // A cloud worker that answered has a working login or key: say so in the health file, clearing an old failure.
   const worked = (r: TaskResult): TaskResult => {
-    if (!local) recordHealth(name, true, `${opts.tool || opts.role} call succeeded`, "call");
+    if (!local) recordHealth(name, w, true, `${opts.tool || opts.role} call succeeded`, "call");
     return r;
   };
 
@@ -461,7 +461,7 @@ async function runOn(opts: TaskOpts,{ name, w, skipped }: { name: string; w: Wor
       diag: diagLine(stats, queuedMs),
     });
   } catch (e: any) {
-    if (e instanceof ActionNeededError) recordHealth(name, false, e.message, "call");
+    if (e instanceof ActionNeededError) recordHealth(name, w, false, e.message, "call");
     recordUsage({
       ts: new Date().toISOString(),
       tool: opts.tool || opts.role,

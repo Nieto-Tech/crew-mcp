@@ -167,7 +167,7 @@ server.registerTool(
           `- ${a.ok ? "✅" : "❌"} **${name}** (${w.provider}): ${a.detail}` +
             (w.provider !== "codex-cli" ? ` · read budget ${Math.round(b.readBudget / 1000)}K chars, ${b.maxTurns} turns` : "") +
             (w.provider !== "codex-cli" && isLocalWorker(w) ? queueLine(w, name) : "") +
-            (isLocalWorker(w) ? "" : healthLine(name, health))
+            (isLocalWorker(w) ? "" : healthLine(name, w, health))
         );
       }
       if (excluded.length) lines.push("", `Policy excluded: ${excluded.join(", ")}. Nothing is sent to them and they are never a fallback.`);
