@@ -370,8 +370,9 @@ mid-review:
 - **`nieto-crew check`** sends one tiny request to each ChatGPT worker (a one-line
   `codex exec`, which also keeps the login refreshed) and lists the models with each API
   worker's key (free). It prints one line per worker, records the result in
-  `~/.local/state/crew/health.json`, and exits 1 if any failed. Local model servers have no
-  login and are not checked.
+  `~/.local/state/crew/health.json`, and exits 1 if any failed in a way that needs you. A
+  timeout, a network error or the provider's own outage prints `WARN` and isn't recorded, since
+  it usually passes by itself. Local model servers have no login and are not checked.
 - **Real calls count too.** A ChatGPT or API call that works marks its worker OK. One that
   fails on an expired login, a rejected key or billing marks it failed, says which fix to
   apply, and the role falls through to the next worker. With `reviewer: ["chatgpt", "grok"]`,
