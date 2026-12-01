@@ -16,6 +16,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Clear errors for failures that need you: "ChatGPT login expired or was revoked: run `codex
   login`", "ChatGPT usage limit reached", "API key rejected (HTTP 401): check `XAI_API_KEY`",
   "refused for billing". The role falls through to its next worker instead of failing.
+  Keys and tokens a provider echoes in its error are masked, and the health file is
+  owner-only (0600).
 
 ### Changed
 - Codex now runs with `--ignore-user-config --disable apps --disable plugins`, so a crew

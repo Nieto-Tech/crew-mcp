@@ -365,6 +365,9 @@ async function runOn(opts: TaskOpts,{ name, w, skipped }: { name: string; w: Wor
   const queuedAt = Date.now();
   const local = isLocalWorker(w);
   const serialize = w.provider !== "codex-cli" && local;
+  // Health covers cloud workers and OpenAI-compatible ones with a key (a local server can take one too), the same
+  // workers `nieto-crew check` probes. Calls record both outcomes for them, so the next working call clears a failure.
+  const tracked = !local || (w.provider === "openai" && !!w.apiKeyEnv);
   const release = serialize
     ? await acquire(w, name, { waitMs: b.queueWaitMs, yieldMs: b.reconYieldMs, workspace: path.basename(opts.ws.root), tool: opts.tool || opts.role, onWait: opts.onProgress })
     : () => {};
@@ -399,9 +402,9 @@ async function runOn(opts: TaskOpts,{ name, w, skipped }: { name: string; w: Wor
     return back;
   };
 
-  // A cloud worker that answered has a working login or key: say so in the health file, clearing an old failure.
+  // A tracked worker that answered has a working login or key: say so in the health file, clearing an old failure.
   const worked = (r: TaskResult): TaskResult => {
-    if (!local) recordHealth(name, w, true, `${opts.tool || opts.role} call succeeded`, "call");
+    if (tracked) recordHealth(name, w, true, `${opts.tool || opts.role} call succeeded`, "call");
     return r;
   };
 
@@ -461,7 +464,7 @@ async function runOn(opts: TaskOpts,{ name, w, skipped }: { name: string; w: Wor
       diag: diagLine(stats, queuedMs),
     });
   } catch (e: any) {
-    if (e instanceof ActionNeededError) recordHealth(name, w, false, e.message, "call");
+    if (e instanceof ActionNeededError && tracked) recordHealth(name, w, false, e.message, "call");
     recordUsage({
       ts: new Date().toISOString(),
       tool: opts.tool || opts.role,

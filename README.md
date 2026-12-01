@@ -372,7 +372,7 @@ mid-review:
   worker's key (free). It prints one line per worker, records the result in
   `~/.local/state/crew/health.json`, and exits 1 if any failed in a way that needs you. A
   timeout, a network error or the provider's own outage prints `WARN` and isn't recorded, since
-  it usually passes by itself. Local model servers have no login and are not checked.
+  it usually passes by itself. A local model server without a key has no login and is not checked.
 - **Real calls count too.** A ChatGPT or API call that works marks its worker OK. One that
   fails on an expired login, a rejected key or billing marks it failed, says which fix to
   apply, and the role falls through to the next worker. With `reviewer: ["chatgpt", "grok"]`,
@@ -380,7 +380,8 @@ mid-review:
 - **The next session is told.** When Claude connects, a worker whose last check or call
   failed is named in crew's guidance with its fix, so Claude tells you at the start.
   `crew_status` shows each cloud worker's last result: `last check OK 6h ago`, or
-  `⚠️ last call failed 2d ago: … (last worked 9d ago)`.
+  `⚠️ last call failed 2d ago: … (last worked 9d ago)`. Keys and tokens in a provider's error
+  text are masked before it is shown or recorded, and only you can read the health file.
 
 To check daily, with a desktop notification on failure (Linux, systemd):
 

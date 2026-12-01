@@ -62,6 +62,25 @@ function current(h: HealthFile, name: string, w: WorkerConfig): WorkerHealth | u
 }
 
 /**
+ * Provider text quoted in an error can echo a key or token back, and that text is shown to Claude, kept in the health
+ * file and replayed to every new session. So it is masked first: the worker's own key wherever it appears, and
+ * anything shaped like an API key, a bearer token, a JWT or a long opaque token.
+ */
+const SECRET_RES = [
+  /\b(?:sk|xai|gsk|pk|rk)-[A-Za-z0-9_-]{8,}/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g,
+  /\b[A-Za-z0-9_-]{40,}/g,
+];
+
+export function redactSecrets(text: string, keyEnv?: string): string {
+  const key = keyEnv ? process.env[keyEnv] : undefined;
+  let out = key && key.length >= 8 ? text.split(key).join("[redacted]") : text;
+  for (const re of SECRET_RES) out = out.replace(re, "[redacted]");
+  return out;
+}
+
+/**
  * Record one worker's result. Never throws: health must not break a review. Written whole through a temp file and a
  * rename, so a reader never sees half a file; two processes writing at once can lose one update, which the next check
  * or call puts right.
@@ -72,12 +91,12 @@ export function recordHealth(name: string, w: WorkerConfig, ok: boolean, detail:
     const at = new Date().toISOString();
     const prev = current(h, name, w);
     h.workers[name] = {
-      ok, detail, at, source, worker: workerIdentity(w),
+      ok, detail: redactSecrets(detail, w.apiKeyEnv), at, source, worker: workerIdentity(w),
       ...(ok ? { lastOkAt: at } : prev?.lastOkAt ? { lastOkAt: prev.lastOkAt } : {}),
     };
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(h, null, 2) + "\n");
+    fs.writeFileSync(tmp, JSON.stringify(h, null, 2) + "\n", { mode: 0o600 }); // owner-only: it quotes provider errors
     fs.renameSync(tmp, file);
   } catch (e: any) {
     log(`health not recorded: ${e?.message || e}`);
@@ -125,14 +144,14 @@ const KEY_RE = /api[ _-]?key|unauthori[sz]ed|authenticat|invalid[ _-]?(token|cre
 
 /** The error for a failed OpenAI-compatible API request: a rejected key or a billing refusal needs the user to act. */
 export function apiError(status: number, body: string, base: string, keyEnv?: string): Error {
-  const said = body.replace(/\s+/g, " ").trim().slice(0, 200);
+  const said = redactSecrets(body.replace(/\s+/g, " ").trim(), keyEnv).slice(0, 200);
   if (status === 402 || ((status === 403 || status === 429) && BILLING_RE.test(body))) {
     return new ActionNeededError(`${base} refused for billing (HTTP ${status}): out of credits or over a spending limit. Server said: ${said}`);
   }
   if (status === 401 || (status === 403 && KEY_RE.test(body))) {
     return new ActionNeededError(`API key rejected by ${base} (HTTP ${status})${keyEnv ? `: check ${keyEnv}` : ""}. Server said: ${said}`);
   }
-  return new Error(`OpenAI-compatible API ${status}: ${body.slice(0, 300)}`);
+  return new Error(`OpenAI-compatible API ${status}: ${redactSecrets(body, keyEnv).slice(0, 300)}`);
 }
 
 /**
@@ -152,10 +171,10 @@ export function codexActionError(stderr: string): ActionNeededError | undefined 
   const login = errors.filter((l) => LOGIN_RE.test(l)).pop();
   if (login) {
     return new ActionNeededError(
-      `ChatGPT login expired or was revoked: run \`codex login\` in a terminal (crew uses Codex's own login). Codex said: ${login.trim().slice(0, 200)}`
+      `ChatGPT login expired or was revoked: run \`codex login\` in a terminal (crew uses Codex's own login). Codex said: ${redactSecrets(login.trim()).slice(0, 200)}`
     );
   }
   const limit = errors.filter((l) => LIMIT_RE.test(l)).pop();
-  if (limit) return new ActionNeededError(`ChatGPT usage limit reached for this account. Codex said: ${limit.trim().slice(0, 200)}`);
+  if (limit) return new ActionNeededError(`ChatGPT usage limit reached for this account. Codex said: ${redactSecrets(limit.trim()).slice(0, 200)}`);
   return undefined;
 }

@@ -29,7 +29,7 @@ mark("start");
 let prompt = "";
 process.stdin.on("data", (d) => (prompt += d));
 process.stdin.on("end", async () => {
-  if (model === "fail") { console.error("fake codex: scripted failure"); process.exit(1); }
+  if (model === "fail") { console.error(`fake codex: scripted failure${process.env.FAKE_CODEX_FAIL_EXTRA ? ` ${process.env.FAKE_CODEX_FAIL_EXTRA}` : ""}`); process.exit(1); }
   // "expired" fails as a codex whose ChatGPT login can no longer be refreshed, behind an unrelated MCP log line;
   // "limit" as one whose plan is out of usage. FAKE_CODEX_AUTH does the same for any model.
   const auth = process.env.FAKE_CODEX_AUTH || (model === "expired" || model === "limit" ? model : "");

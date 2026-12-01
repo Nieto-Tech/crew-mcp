@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ActionNeededError, ago, apiError, codexActionError, healthLine, readHealth, recordHealth, startupHealthNote, workerIdentity } from "../dist/health.js";
+import { ActionNeededError, ago, apiError, codexActionError, healthLine, readHealth, recordHealth, redactSecrets, startupHealthNote, workerIdentity } from "../dist/health.js";
 
 const LOGIN = "ERROR: Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.";
 
@@ -79,4 +79,51 @@ test("healthLine, startupHealthNote and ago", () => {
   assert.doesNotMatch(note, /old worker/, "a worker no longer configured is not mentioned");
   assert.doesNotMatch(note, /"a"/);
   assert.equal(startupHealthNote(config, { workers: { a: h.workers.a } }, now), "");
+});
+
+test("redactSecrets: masks the worker's own key, key-shaped tokens, bearer tokens and JWTs, and leaves ordinary text alone", () => {
+  process.env.CREW_TEST_REDACT_KEY = "plain-custom-key-7f3a";
+  try {
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl";
+    const text = `key plain-custom-key-7f3a; sk-proj-AbC123xyz789; xai-QwErTy12345678; Bearer abc.def-ghi_jkl; ${jwt}; ${"a1".repeat(24)}`;
+    const out = redactSecrets(text, "CREW_TEST_REDACT_KEY");
+    for (const secret of ["plain-custom-key-7f3a", "sk-proj-AbC123xyz789", "xai-QwErTy12345678", "abc.def-ghi_jkl", jwt, "a1".repeat(24)]) {
+      assert.ok(!out.includes(secret), `${secret} is masked: ${out}`);
+    }
+    assert.equal(out.match(/\[redacted\]/g).length, 6);
+    const plain = 'Incorrect API key provided: sk-proj-****abcd. You can find your API key at https://platform.openai.com/account/api-keys. Bearer x';
+    assert.equal(redactSecrets(plain), plain, "a key the provider already masked, a URL and short words are left alone");
+  } finally {
+    delete process.env.CREW_TEST_REDACT_KEY;
+  }
+});
+
+test("apiError and codexActionError never quote a key or token back", () => {
+  process.env.CREW_TEST_ECHO_KEY = "echoed-secret-value-42";
+  try {
+    const rejected = apiError(401, '{"error":"Key echoed-secret-value-42 is not valid"}', "https://api.x.ai/v1", "CREW_TEST_ECHO_KEY");
+    assert.ok(rejected instanceof ActionNeededError);
+    assert.ok(!rejected.message.includes("echoed-secret-value-42"), rejected.message);
+    assert.match(rejected.message, /Server said: .*\[redacted\]/);
+    const plain = apiError(500, "upstream failed for token xai-AbCdEf123456789", "https://api.x.ai/v1", "CREW_TEST_ECHO_KEY");
+    assert.ok(!plain.message.includes("xai-AbCdEf123456789"), plain.message);
+  } finally {
+    delete process.env.CREW_TEST_ECHO_KEY;
+  }
+  const login = codexActionError("ERROR: refresh token rt_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn expired, sign in again\n");
+  assert.ok(login && !login.message.includes("rt_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn"), login?.message);
+});
+
+test("recordHealth stores no key and writes the file owner-only", () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "crew-health-redact-")), "health.json");
+  process.env.CREW_TEST_STORE_KEY = "stored-secret-value-99";
+  try {
+    const w = { provider: "openai", baseUrl: "https://api.x.ai/v1", apiKeyEnv: "CREW_TEST_STORE_KEY", model: "m" };
+    recordHealth("grok", w, false, "API key rejected. Server said: bad key stored-secret-value-99", "call", file);
+    assert.ok(!fs.readFileSync(file, "utf8").includes("stored-secret-value-99"));
+    assert.match(readHealth(file).workers.grok.detail, /\[redacted\]/);
+    if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600, "owner-only: it quotes provider errors"); // no POSIX modes on Windows
+  } finally {
+    delete process.env.CREW_TEST_STORE_KEY;
+  }
 });

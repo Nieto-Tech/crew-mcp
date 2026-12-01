@@ -1683,6 +1683,10 @@ async function keyedApi() {
     if (key === "flaky") return deny(503, "Service temporarily unavailable.");
     if (key !== "good") return deny(401, "Incorrect API key provided.");
     res.writeHead(200, { "content-type": "application/json" });
+    if (req.method === "POST" && req.url.endsWith("/chat/completions")) {
+      const content = "## Verdict\nagree with changes: looks safe.\n\n## Problems\nNone found.\n\n## What I would change\nNothing.";
+      return res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage: { completion_tokens: 20 } }));
+    }
     res.end(JSON.stringify({ object: "list", data: [{ id: "fake-model" }] }));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -1815,6 +1819,38 @@ test("a rejected key on a local worker falls through only to other LOCAL workers
   } finally {
     api.server.close();
   }
+});
+
+test("a key-backed LOCAL worker's failed call is recorded, and its next working call clears it", async () => {
+  const api = await keyedApi();
+  try {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-health-local-"));
+    const state = path.join(dir, "state");
+    const cfg = path.join(dir, "cfg.json");
+    fs.writeFileSync(cfg, JSON.stringify({
+      workers: { localapi: { provider: "openai", baseUrl: api.base, apiKeyEnv: "TEST_API_KEY", model: "fake-model" } },
+      roles: { scout: ["localapi"], reviewer: ["localapi"] },
+    }));
+    const health = () => JSON.parse(fs.readFileSync(path.join(state, "crew", "health.json"), "utf8")).workers.localapi;
+    const bad = await connect({ CREW_CONFIG: cfg, TEST_API_KEY: "revoked", XDG_STATE_HOME: state });
+    assert.match(await call(bad, "crew_second_opinion", { subject: "Is chargeInvoice safe?" }), /API key rejected/);
+    assert.equal(health().ok, false, "the rejected key is recorded");
+    const good = await connect({ CREW_CONFIG: cfg, TEST_API_KEY: "good", XDG_STATE_HOME: state });
+    assert.match(await call(good, "crew_second_opinion", { subject: "Is chargeInvoice safe?" }), /## Verdict/);
+    assert.equal(health().ok, true, "a working call clears the failure, so the next session isn't warned about a fixed key");
+  } finally {
+    api.server.close();
+  }
+});
+
+test("a codex failure that needs no action still never quotes a token back", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-codex-redact-"));
+  const cfg = path.join(dir, "cfg.json");
+  fs.writeFileSync(cfg, JSON.stringify({ workers: { chatgpt: { provider: "codex-cli", codexPath: fakeCodex, model: "fail" } }, roles: { scout: ["chatgpt"], reviewer: ["chatgpt"] } }));
+  const c = await connect({ CREW_CONFIG: cfg, FAKE_CODEX_FAIL_EXTRA: "token sk-proj-LeakedToken123456", XDG_STATE_HOME: path.join(dir, "state") });
+  const out = await call(c, "crew_second_opinion", { subject: "Is chargeInvoice safe?" });
+  assert.match(out, /codex exited 1: fake codex: scripted failure token \[redacted\]/);
+  assert.ok(!out.includes("sk-proj-LeakedToken123456"), out);
 });
 
 test("codex off PATH but installed under an nvm Node version is used as it is, and named", { skip: process.platform === "win32" && "POSIX nvm layout (versions/node/vX/bin/codex); nvm-windows isn't covered" }, async () => {
